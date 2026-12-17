@@ -1,6 +1,8 @@
-import pytest
-from unittest.mock import patch, MagicMock
 from datetime import datetime
+from unittest.mock import MagicMock, patch
+
+import pytest
+
 from main import resolve_period
 
 
@@ -56,3 +58,61 @@ class TestResolvePeriod:
         start, end = resolve_period("yearly")
         assert start == "2025-01-01"
         assert end == "2025-06-30"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--start-date", "2024-01-01"],
+        ["--period", "monthly", "--start-date", "2024-01-01", "--end-date", "2024-01-31"],
+        ["--report", "cash-flow", "--basis", "cash"],
+    ],
+)
+def test_conflicting_args(args):
+    from main import main
+
+    with pytest.raises(SystemExit) as error:
+        main(args)
+    assert error.value.code == 2
+
+
+@pytest.mark.parametrize("start", ["2026-02-30", "2026-2-01", "2026-12-31"])
+def test_invalid_date_before_api(start):
+    from main import main
+
+    with patch("main.QBClient") as client:
+        assert main(["--start-date", start, "--end-date", "2026-11-30"]) == 1
+        client.assert_not_called()
+
+
+def test_all_reports(tmp_path, period, payload, balance, cash_flow):
+    from main import main
+
+    with patch("main.QBClient") as client:
+        client.return_value.company.return_value = "Demo"
+        client.return_value.report.side_effect = [payload, balance, cash_flow]
+        assert (
+            main(
+                ["--start-date", period[0], "--end-date", period[1], "--output-dir", str(tmp_path)]
+            )
+            == 0
+        )
+        assert len(list(tmp_path.rglob("*.xlsx"))) == 3
+
+
+def test_failed_run(tmp_path, payload):
+    from main import ReportError, main
+
+    with patch("main.QBClient") as client:
+        client.return_value.report.side_effect = ReportError("failed")
+        assert main(["--period", "monthly", "--output-dir", str(tmp_path)]) == 1
+        assert not list(tmp_path.iterdir())
+
+
+def test_interactive():
+    from main import interactive, main
+
+    with patch("builtins.input", side_effect=["4", "bad", "bad", "1"]):
+        assert interactive() == resolve_period("monthly")
+    with patch("builtins.input", return_value="5"):
+        assert main([]) == 0

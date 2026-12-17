@@ -1,128 +1,123 @@
-# qb_client.py
+"""Read-only QuickBooks Online client. Keep token pairs in the OS keyring."""
+
+import json
+import logging
+import os
 import time
-import random
-from intuitlib.client import AuthClient
-from quickbooks import QuickBooks
-from quickbooks.objects.invoice import Invoice
-from quickbooks.objects.bill import Bill
-from quickbooks.objects.account import Account
-from quickbooks.exceptions import AuthorizationException, QuickbooksException
+from hashlib import sha256
+from pathlib import Path
 
-MAX_RESULTS_PER_PAGE = 100
-MAX_RETRIES = 4
-BASE_DELAY = 1.0  # seconds
+import keyring
+import requests
+from filelock import FileLock
 
-class MyQBClient:
-    """
-    Custom class that manages OAuth2 sessions and API calls to QuickBooks.
-    """
+TOKEN_URL = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer"
+HOSTS = {"sandbox": "sandbox-quickbooks.api.intuit.com", "production": "quickbooks.api.intuit.com"}
+SERVICE = "quickbooks-financial-reporting"
+LOG = logging.getLogger(__name__)
 
-    def __init__(
-        self,
-        client_id,
-        client_secret,
-        refresh_token,
-        access_token,
-        realm_id,
-        environment="sandbox",
-        redirect_uri="http://localhost:8000/callback",
-    ):
-        """
-        :param client_id: Your QBO app's client ID
-        :param client_secret: Your QBO app's client secret
-        :param refresh_token: OAuth2 refresh token
-        :param access_token: OAuth2 access token
-        :param realm_id: QBO Company ID (aka 'company_id')
-        :param environment: 'sandbox' or 'production'
-        :param redirect_uri: The OAuth callback URI
-        """
-        # Create an AuthClient for OAuth2
-        self.auth_client = AuthClient(
-            client_id=client_id,
-            client_secret=client_secret,
-            access_token=access_token,
-            environment=environment,   # 'sandbox' or 'production'
-            redirect_uri=redirect_uri,
-        )
 
-        # Create QuickBooks client
-        self.qb_client = QuickBooks(
-            auth_client=self.auth_client,
-            refresh_token=refresh_token,
-            company_id=realm_id,
-        )
+class ReportError(Exception):
+    """Messages safe to show on the console."""
 
-    def refresh_token_if_needed(self):
-        """
-        Refresh tokens if needed.
-        This updates the auth_client's access token.
-        """
-        self.auth_client.refresh_token()
-        print("[INFO] Tokens refreshed successfully.")
 
-    def _retry_call(self, func):
-        """Execute a QB API call with exponential backoff on transient errors."""
-        for attempt in range(MAX_RETRIES + 1):
-            try:
-                return func()
-            except AuthorizationException:
-                raise  # Don't retry auth errors
-            except QuickbooksException as e:
-                if attempt == MAX_RETRIES:
-                    raise
-                delay = BASE_DELAY * (2 ** attempt) + random.uniform(0, 1)
-                print(f"[WARNING] API call failed (attempt {attempt + 1}/{MAX_RETRIES + 1}): {e}")
-                print(f"[INFO] Retrying in {delay:.1f}s...")
-                time.sleep(delay)
+class QBClient:
+    def __init__(self):
+        env = os.getenv("QB_ENV", "sandbox")
+        self.realm = os.getenv("REALM_ID", "")
+        self.client_id = os.getenv("CLIENT_ID")
+        self.secret = os.getenv("CLIENT_SECRET")
+        if env not in HOSTS or not self.realm.isascii() or not self.realm.isdigit():
+            raise ReportError("Check QB_ENV and numeric REALM_ID.")
+        if not self.client_id or not self.secret:
+            raise ReportError("Set CLIENT_ID and CLIENT_SECRET.")
+        self.url = f"https://{HOSTS[env]}/v3/company/{self.realm}"
+        self.key = sha256(f"{env}:{self.realm}:{self.client_id}".encode()).hexdigest()
+        self.session = requests.Session()
+        self.session.headers["Accept"] = "application/json"
 
-    def _paginate(self, entity_class, filters=None):
-        """Fetch all records with automatic pagination."""
-        all_records = []
-        start = 1
-
-        while True:
-            if filters:
-                page = self._retry_call(
-                    lambda s=start: entity_class.where(
-                        filters, start_position=s,
-                        max_results=MAX_RESULTS_PER_PAGE, qb=self.qb_client
-                    )
-                )
+    def _tokens(self, expired=None):
+        # Serialize refreshes across processes and reread after acquiring the lock.
+        lock = Path.home() / ".quickbooks-reporting" / (self.key + ".lock")
+        lock.parent.mkdir(mode=0o700, exist_ok=True)
+        with FileLock(str(lock), timeout=45):
+            cached = keyring.get_password(SERVICE, self.key)
+            if cached:
+                pair = json.loads(cached)
+                access, refresh = pair["access_token"], pair["refresh_token"]
             else:
-                page = self._retry_call(
-                    lambda s=start: entity_class.all(
-                        start_position=s,
-                        max_results=MAX_RESULTS_PER_PAGE, qb=self.qb_client
-                    )
+                access, refresh = os.getenv("ACCESS_TOKEN"), os.getenv("REFRESH_TOKEN")
+            if not refresh:
+                raise ReportError("Set REFRESH_TOKEN for the initial connection.")
+            if access and access != expired:
+                return access
+            result = self.session.post(
+                TOKEN_URL,
+                auth=(self.client_id, self.secret),
+                data={"grant_type": "refresh_token", "refresh_token": refresh},
+                timeout=(5, 25),
+                allow_redirects=False,
+            )
+            if result.status_code != 200:
+                raise ReportError(
+                    f"Token refresh failed (HTTP {result.status_code}). Check authorization."
                 )
+            data = result.json()
+            if not all(
+                isinstance(data.get(k), str) and data[k] for k in ("access_token", "refresh_token")
+            ):
+                raise ReportError("Incomplete OAuth response.")
+            keyring.set_password(
+                SERVICE,
+                self.key,
+                json.dumps({k: data[k] for k in ("access_token", "refresh_token")}),
+            )
+            return data["access_token"]
 
-            if not page:
-                break
+    def _get(self, path, params=None):
+        access = self._tokens()
+        refreshed = False
+        retries = 0
+        while True:
+            delay = 2**retries
+            try:
+                response = self.session.get(
+                    self.url + path,
+                    params=params,
+                    headers={"Authorization": f"Bearer {access}"},
+                    timeout=(5, 30),
+                    allow_redirects=False,
+                )
+            except (requests.Timeout, requests.ConnectionError):
+                if retries >= 3:
+                    raise ReportError("QuickBooks connection failed.") from None
+            else:
+                status = response.status_code
+                if status == 401 and not refreshed:
+                    access = self._tokens(expired=access)
+                    refreshed = True
+                    continue
+                if status == 200:
+                    payload = response.json()
+                    if not isinstance(payload, dict) or "Fault" in payload:
+                        raise ReportError("QuickBooks returned a fault or invalid response.")
+                    return payload
+                if status not in (408, 429, 500, 502, 503, 504) or retries >= 3:
+                    raise ReportError(f"QuickBooks request failed (HTTP {status}).")
+                wait = response.headers.get("Retry-After", "")
+                if wait.isdigit():
+                    delay = max(delay, min(60, int(wait)))
+                elif status == 429:
+                    delay = 60
+            retries += 1
+            LOG.warning("Retrying QuickBooks read in %ss (retry %d/3)", delay, retries)
+            time.sleep(delay)
 
-            all_records.extend(page)
+    def company(self):
+        return self._get("/companyinfo/" + self.realm)["CompanyInfo"]["CompanyName"]
 
-            if len(page) < MAX_RESULTS_PER_PAGE:
-                break
-
-            start += MAX_RESULTS_PER_PAGE
-
-        return all_records
-
-    def get_invoices(self, filters=None):
-        """
-        Retrieve a list of invoices with optional filters.
-        filters example: "DocNumber='1001' AND Balance>0"
-        """
-        return self._paginate(Invoice, filters)
-
-    def get_bills(self, filters=None):
-        """
-        Retrieve a list of bills with optional filters.
-        """
-        return self._paginate(Bill, filters)
-
-    def get_accounts(self, filters=None):
-        """
-        Retrieve a list of accounts with optional filters.
-        """
-        return self._paginate(Account, filters)
+    def report(self, name, start, end, basis):
+        params = {"start_date": start, "end_date": end, "summarize_column_by": "Total"}
+        if basis and name != "CashFlow":
+            params["accounting_method"] = basis.title()
+        return self._get("/reports/" + name, params)

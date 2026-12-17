@@ -21,3 +21,12 @@ Sample_*.csv
 Thumbs.db
 .vscode/
 .idea/
+
+reports/
+Cash_Flow_*
+Profit_and_Loss_*
+.env.*
+!.env.example
+.coverage*
+htmlcov/
+.ruff_cache/

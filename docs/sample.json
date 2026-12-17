@@ -1,0 +1,253 @@
+{
+  "Header": {
+    "ReportName": "ProfitAndLoss",
+    "StartPeriod": "2026-11-01",
+    "EndPeriod": "2026-11-30",
+    "ReportBasis": "Accrual",
+    "Currency": "USD",
+    "Option": [
+      {
+        "Name": "NoReportData",
+        "Value": "false"
+      }
+    ]
+  },
+  "Columns": {
+    "Column": [
+      {
+        "ColType": "Account",
+        "ColTitle": ""
+      },
+      {
+        "ColType": "Money",
+        "ColTitle": "Total"
+      }
+    ]
+  },
+  "Rows": {
+    "Row": [
+      {
+        "type": "Section",
+        "Header": {
+          "ColData": [
+            {
+              "value": "Income"
+            },
+            {
+              "value": ""
+            }
+          ]
+        },
+        "Rows": {
+          "Row": [
+            {
+              "type": "Section",
+              "Header": {
+                "ColData": [
+                  {
+                    "value": "Services"
+                  },
+                  {
+                    "value": ""
+                  }
+                ]
+              },
+              "Rows": {
+                "Row": [
+                  {
+                    "type": "Data",
+                    "ColData": [
+                      {
+                        "value": "Consulting"
+                      },
+                      {
+                        "value": "18500.25"
+                      }
+                    ]
+                  },
+                  {
+                    "type": "Data",
+                    "ColData": [
+                      {
+                        "value": "Support"
+                      },
+                      {
+                        "value": "6500.00"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "Summary": {
+                "ColData": [
+                  {
+                    "value": "Total Services"
+                  },
+                  {
+                    "value": "25000.25"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Data",
+              "ColData": [
+                {
+                  "value": "Discounts"
+                },
+                {
+                  "value": "-300.00"
+                }
+              ]
+            }
+          ]
+        },
+        "Summary": {
+          "ColData": [
+            {
+              "value": "Total Income"
+            },
+            {
+              "value": "24700.25"
+            }
+          ]
+        }
+      },
+      {
+        "type": "Section",
+        "Header": {
+          "ColData": [
+            {
+              "value": "Cost of Goods Sold"
+            },
+            {
+              "value": ""
+            }
+          ]
+        },
+        "Rows": {
+          "Row": [
+            {
+              "type": "Data",
+              "ColData": [
+                {
+                  "value": "Contract labor"
+                },
+                {
+                  "value": "8100.00"
+                }
+              ]
+            }
+          ]
+        },
+        "Summary": {
+          "ColData": [
+            {
+              "value": "Total Cost of Goods Sold"
+            },
+            {
+              "value": "8100.00"
+            }
+          ]
+        }
+      },
+      {
+        "type": "Section",
+        "Summary": {
+          "ColData": [
+            {
+              "value": "Gross Profit"
+            },
+            {
+              "value": "16600.25"
+            }
+          ]
+        }
+      },
+      {
+        "type": "Section",
+        "Header": {
+          "ColData": [
+            {
+              "value": "Expenses"
+            },
+            {
+              "value": ""
+            }
+          ]
+        },
+        "Rows": {
+          "Row": [
+            {
+              "type": "Data",
+              "ColData": [
+                {
+                  "value": "Insurance"
+                },
+                {
+                  "value": "600.25"
+                }
+              ]
+            },
+            {
+              "type": "Data",
+              "ColData": [
+                {
+                  "value": "Office supplies"
+                },
+                {
+                  "value": "400.00"
+                }
+              ]
+            },
+            {
+              "type": "Data",
+              "ColData": [
+                {
+                  "value": "Payroll"
+                },
+                {
+                  "value": "7250.00"
+                }
+              ]
+            },
+            {
+              "type": "Data",
+              "ColData": [
+                {
+                  "value": "Rent"
+                },
+                {
+                  "value": "2100.00"
+                }
+              ]
+            }
+          ]
+        },
+        "Summary": {
+          "ColData": [
+            {
+              "value": "Total Expenses"
+            },
+            {
+              "value": "10350.25"
+            }
+          ]
+        }
+      },
+      {
+        "type": "Section",
+        "Summary": {
+          "ColData": [
+            {
+              "value": "Net Income"
+            },
+            {
+              "value": "6250.00"
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

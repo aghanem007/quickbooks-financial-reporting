@@ -1,109 +1,99 @@
+from unittest.mock import Mock
+
 import pytest
-from unittest.mock import patch, MagicMock
-from qb_client import MyQBClient, MAX_RESULTS_PER_PAGE
+import requests
+
+import qb_client as qb
+
+
+def response(status=200, **kwargs):
+    return Mock(status_code=status, headers={}, json=Mock(return_value=kwargs))
 
 
 @pytest.fixture
-def client():
-    with patch("qb_client.AuthClient"), patch("qb_client.QuickBooks"):
-        c = MyQBClient(
-            client_id="test_id",
-            client_secret="test_secret",
-            refresh_token="test_refresh",
-            access_token="test_access",
-            realm_id="test_realm",
-        )
-        return c
+def client(monkeypatch, tmp_path):
+    for k, v in {
+        "CLIENT_ID": "app",
+        "CLIENT_SECRET": "secret",
+        "REALM_ID": "123",
+        "ACCESS_TOKEN": "old",
+        "REFRESH_TOKEN": "refresh",
+        "QB_ENV": "sandbox",
+    }.items():
+        monkeypatch.setenv(k, v)
+    store = {}
+    monkeypatch.setattr(qb.Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(qb.keyring, "get_password", lambda s, k: store.get(k))
+    monkeypatch.setattr(qb.keyring, "set_password", lambda s, k, v: store.update({k: v}))
+    monkeypatch.setattr(qb.time, "sleep", Mock())
+    obj = qb.QBClient()
+    obj.session = Mock()
+    return obj
 
 
-class TestPagination:
-    def test_single_page(self, client):
-        mock_entity = MagicMock()
-        mock_entity.all.return_value = [MagicMock() for _ in range(50)]
-
-        results = client._paginate(mock_entity)
-        assert len(results) == 50
-        mock_entity.all.assert_called_once()
-
-    def test_multi_page(self, client):
-        mock_entity = MagicMock()
-        page1 = [MagicMock() for _ in range(MAX_RESULTS_PER_PAGE)]
-        page2 = [MagicMock() for _ in range(30)]
-        mock_entity.all.side_effect = [page1, page2]
-
-        results = client._paginate(mock_entity)
-        assert len(results) == MAX_RESULTS_PER_PAGE + 30
-        assert mock_entity.all.call_count == 2
-
-    def test_empty_result(self, client):
-        mock_entity = MagicMock()
-        mock_entity.all.return_value = []
-
-        results = client._paginate(mock_entity)
-        assert len(results) == 0
-
-    def test_with_filters(self, client):
-        mock_entity = MagicMock()
-        mock_entity.where.return_value = [MagicMock() for _ in range(10)]
-
-        results = client._paginate(mock_entity, filters="TxnDate >= '2025-01-01'")
-        assert len(results) == 10
-        mock_entity.where.assert_called_once()
+def test_rotate(client):
+    client.session.get.side_effect = [response(401), response(CompanyInfo={"CompanyName": "Test"})]
+    client.session.post.return_value = response(access_token="new", refresh_token="next")
+    assert client.company() == "Test"
+    assert client.session.get.call_args.kwargs["headers"]["Authorization"] == "Bearer new"
+    assert qb.QBClient()._tokens() == "new"
+    assert client._tokens(expired="old") == "new"
+    client._tokens(expired="new")
+    assert client.session.post.call_args.kwargs["data"]["refresh_token"] == "next"
 
 
-class TestRetry:
-    def test_retry_on_transient_error(self, client):
-        from quickbooks.exceptions import QuickbooksException
-
-        call_count = 0
-        def flaky_func():
-            nonlocal call_count
-            call_count += 1
-            if call_count < 3:
-                raise QuickbooksException("Server error", error_code=1000)
-            return ["result"]
-
-        with patch("qb_client.time.sleep"):
-            result = client._retry_call(flaky_func)
-
-        assert result == ["result"]
-        assert call_count == 3
-
-    def test_no_retry_on_auth_error(self, client):
-        from quickbooks.exceptions import AuthorizationException
-
-        def auth_fail():
-            raise AuthorizationException("Unauthorized", error_code=100)
-
-        with pytest.raises(AuthorizationException):
-            client._retry_call(auth_fail)
-
-    def test_max_retries_exceeded(self, client):
-        from quickbooks.exceptions import QuickbooksException
-
-        def always_fail():
-            raise QuickbooksException("Timeout", error_code=1000)
-
-        with patch("qb_client.time.sleep"):
-            with pytest.raises(QuickbooksException):
-                client._retry_call(always_fail)
+@pytest.mark.parametrize("bad", [response(403), response(access_token="new")])
+def test_bad_refresh(client, bad, monkeypatch):
+    monkeypatch.delenv("ACCESS_TOKEN")
+    client.session.post.return_value = bad
+    with pytest.raises(qb.ReportError):
+        client.company()
+    client.session.get.assert_not_called()
 
 
-class TestPublicMethods:
-    def test_get_invoices(self, client):
-        with patch.object(client, "_paginate", return_value=[]) as mock_pag:
-            from quickbooks.objects.invoice import Invoice
-            result = client.get_invoices()
-            mock_pag.assert_called_once_with(Invoice, None)
+@pytest.mark.parametrize(
+    "failure", [response(503), response(429), requests.Timeout(), requests.ConnectionError()]
+)
+def test_retry(client, failure):
+    client.session.get.side_effect = [failure, response(CompanyInfo={"CompanyName": "OK"})]
+    assert client.company() == "OK"
+    qb.time.sleep.assert_called_once()
 
-    def test_get_bills_with_filter(self, client):
-        with patch.object(client, "_paginate", return_value=[]) as mock_pag:
-            from quickbooks.objects.bill import Bill
-            client.get_bills(filters="TxnDate >= '2025-01-01'")
-            mock_pag.assert_called_once_with(Bill, "TxnDate >= '2025-01-01'")
 
-    def test_get_accounts(self, client):
-        with patch.object(client, "_paginate", return_value=[]) as mock_pag:
-            from quickbooks.objects.account import Account
-            client.get_accounts()
-            mock_pag.assert_called_once_with(Account, None)
+@pytest.mark.parametrize("status,attempts", [(401, 2), (403, 1), (400, 1), (500, 4), (200, 1)])
+def test_failures(client, status, attempts, caplog):
+    client.session.get.return_value = response(status, Fault="private")
+    client.session.post.return_value = response(access_token="new", refresh_token="next")
+    with pytest.raises(qb.ReportError):
+        client.company()
+    assert client.session.get.call_count == attempts
+    assert "private" not in caplog.text
+
+
+def test_timeout(client):
+    client.session.get.side_effect = requests.Timeout()
+    with pytest.raises(qb.ReportError):
+        client.company()
+    assert client.session.get.call_count == 4
+
+
+@pytest.mark.parametrize("name", ["CashFlow", "BalanceSheet", "ProfitAndLoss"])
+def test_params(client, period, name):
+    client.session.get.return_value = response()
+    client.report(name, *period, "cash")
+    args = client.session.get.call_args
+    assert (
+        args.args[0] == f"https://sandbox-quickbooks.api.intuit.com/v3/company/123/reports/{name}"
+    )
+    params = args.kwargs["params"]
+    assert params["end_date"] == period[1]
+    assert params.get("accounting_method") == ("Cash" if name != "CashFlow" else None)
+
+
+@pytest.mark.parametrize(
+    "key", ["REALM_ID", "QB_ENV", "CLIENT_ID", "CLIENT_SECRET", "REFRESH_TOKEN"]
+)
+def test_config(client, key, monkeypatch):
+    monkeypatch.setenv(key, "")
+    with pytest.raises(qb.ReportError):
+        qb.QBClient()._tokens()
