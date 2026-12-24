@@ -2,4 +2,4 @@ requests==2.34.2
 openpyxl==3.1.5
 python-dotenv==1.2.4
 keyring==25.6.0
-filelock==3.18.0
+filelock==4.7.0
